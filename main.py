@@ -6,6 +6,7 @@ import operator
 from httpx2 import query
 
 import psycopg
+from psycopg.rows import dict_row
 from langgraph.graph import StateGraph, START, END
 from langgraph.checkpoint.postgres import PostgresSaver
 from langchain_core.messages import (
@@ -41,8 +42,8 @@ def flight_agent(state: TravelState):
     flight_data = search_flights(query)
     return {
         "flight_results": flight_data,
-        "messages": AIMessage(content=f"Flight search results for '{query}':\n{flight_data}"),
-        llm_calls: state.get("llm_calls", 0) + 1
+        "messages": [AIMessage(content=f"Flight search results for '{query}':\n{flight_data}")],
+        "llm_calls": state.get("llm_calls", 0) + 1
     }
 
 def hotel_agent(state: TravelState):
@@ -50,8 +51,8 @@ def hotel_agent(state: TravelState):
     hotel_results = tavily_search(query)
     return {
         "hotel_results": hotel_results,
-        "messages": AIMessage(content=f"Hotel search results for '{query}':\n{hotel_results}"),
-        llm_calls: state.get("llm_calls", 0) + 1
+        "messages": [AIMessage(content=f"Hotel search results for '{query}':\n{hotel_results}")],
+        "llm_calls": state.get("llm_calls", 0) + 1
     }   
 
 # Itinerary Agent
@@ -92,3 +93,51 @@ def final_agent(state: TravelState):
         "messages": [response],
         "llm_calls": state.get("llm_calls", 0) + 1
     }
+
+graph = StateGraph(TravelState)
+
+graph.add_node("flight_agent", flight_agent)
+graph.add_node("hotel_agent", hotel_agent)
+graph.add_node("itinerary_agent", itinerary_agent)
+graph.add_node("final_agent", final_agent)
+
+graph.add_edge(START, "flight_agent")
+graph.add_edge("flight_agent", "hotel_agent")
+graph.add_edge("hotel_agent", "itinerary_agent")
+graph.add_edge("itinerary_agent", "final_agent")
+graph.add_edge("final_agent", END)
+
+
+# Persistent connection so both CLI and Streamlit can share the compiled app
+_conn = psycopg.connect(DATABASE_URL, autocommit=True, prepare_threshold=0, row_factory=dict_row)
+checkpointer = PostgresSaver(_conn)
+checkpointer.setup()
+
+app = graph.compile(checkpointer=checkpointer)
+if __name__ == "__main__":
+    config = {
+        "configurable": {
+            "thread_id": "user_aarohi"
+        }
+    }
+
+    user_input = input("Enter travel request: ")
+
+    result = app.invoke(
+        {
+            "messages": [
+                HumanMessage(content=user_input)
+            ],
+            "user_query": user_input,
+            "flight_results": "",
+            "hotel_results": "",
+            "itinerary": "",
+            "llm_calls": 0
+        },
+        config=config
+    )
+
+    print("\nFINAL RESPONSE:\n")
+
+    for msg in result["messages"]:
+        print(msg.content)
